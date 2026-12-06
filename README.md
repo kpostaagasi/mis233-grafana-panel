@@ -5,7 +5,7 @@ A Grafana panel plugin (`kamil-my-panel`) built for the MIS 233 final project, F
 The panel always shows the author banner **"Developed by Kamil Postaağası, Fall 2026"** at the top. Below it, it draws query data (or a live WebSocket stream) as bars or a line, with summary statistics, a forecast band, anomaly markers and a one-line insight, and it adapts its layout to the panel size.
 
 - Repository: https://github.com/kpostaagasi/mis233-grafana-panel
-- Demo video: _TODO: add the YouTube / video link here_
+- Demo video: [YouTube](https://youtu.be/TP1xfUoqeLE)
 
 ## Contents
 
