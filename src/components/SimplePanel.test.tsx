@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   DataFrame,
   FieldType,
@@ -27,12 +27,12 @@ const numbers = toDataFrame({
   ],
 });
 
-const renderPanel = (options: Partial<SimpleOptions> = {}, series = [numbers]) => {
+const renderPanel = (options: Partial<SimpleOptions> = {}, series = [numbers], width = 600, height = 400) => {
   const props = {
     options: { ...defaultOptions, ...options },
     data: makeData(series),
-    width: 600,
-    height: 400,
+    width,
+    height,
   } as unknown as PanelProps<SimpleOptions>;
   return render(<SimplePanel {...props} />);
 };
@@ -185,5 +185,171 @@ describe('SimplePanel interactivity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Chart' }));
     expect(screen.getByTestId('chart-svg')).toBeInTheDocument();
     expect(screen.getByTestId('simple-panel-author')).toHaveTextContent(NAME);
+  });
+});
+
+const longSeries = (spikeAt?: number) => {
+  const values = Array.from({ length: 30 }, (_, i) => 20 + i * 0.5 + ((i * 7) % 5) * 0.2);
+  if (spikeAt !== undefined) {
+    values[spikeAt] += 40;
+  }
+  return toDataFrame({
+    fields: [
+      { name: 'time', type: FieldType.time, values: values.map((_, i) => 1609459200000 + i * 60000) },
+      { name: 'value', type: FieldType.number, values },
+    ],
+  });
+};
+
+describe('SimplePanel forecast and anomalies', () => {
+  it('draws a forecast band and an insight line', () => {
+    renderPanel({ forecastHorizon: 5 }, [longSeries()]);
+    expect(screen.getByTestId('chart-forecast-band')).toBeInTheDocument();
+    expect(screen.getByTestId('chart-forecast-line').getAttribute('points')!.split(' ')).toHaveLength(6);
+    expect(screen.getByTestId('simple-panel-insight')).toHaveTextContent(/Trend: rising.*Next 5: about/);
+  });
+
+  it('marks a spike as an anomaly and explains it in the tooltip', () => {
+    renderPanel({}, [longSeries(20)]);
+    expect(screen.getByTestId('chart-anomaly-20')).toBeInTheDocument();
+    expect(screen.getByTestId('simple-panel-insight')).toHaveTextContent('1 anomaly, latest #21');
+    fireEvent.mouseEnter(screen.getByTestId('chart-hit-20'));
+    expect(screen.getByTestId('chart-tooltip')).toHaveTextContent('Anomaly, expected');
+  });
+
+  it('turns the forecast off with the option', () => {
+    renderPanel({ showForecast: false }, [longSeries(20)]);
+    expect(screen.queryByTestId('chart-forecast')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chart-anomaly-20')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-panel-insight')).not.toBeInTheDocument();
+  });
+
+  it('hides only the insight text when showInsight is off', () => {
+    renderPanel({ showInsight: false }, [longSeries()]);
+    expect(screen.getByTestId('chart-forecast-band')).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-panel-insight')).not.toBeInTheDocument();
+  });
+});
+
+describe('SimplePanel responsive layout', () => {
+  it('keeps the banner and the chart on a tiny panel and hides the rest', () => {
+    renderPanel({}, [longSeries()], 180, 120);
+    expect(screen.getByTestId('simple-panel')).toHaveAttribute('data-size', 'tiny');
+    expect(screen.getByTestId('simple-panel-author')).toHaveTextContent(NAME);
+    expect(screen.getByTestId('chart-svg')).toBeInTheDocument();
+    expect(screen.queryByTestId('simple-panel-stats')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('simple-panel-subtitle')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Table' })).not.toBeInTheDocument();
+  });
+
+  it('uses compact stats and a smaller font on a medium panel', () => {
+    renderPanel({ fontSize: 20 }, [numbers], 400, 300);
+    expect(screen.getByTestId('simple-panel')).toHaveAttribute('data-size', 'compact');
+    expect(screen.getByTestId('stat-range')).toHaveTextContent('5 to 25');
+    expect(screen.queryByTestId('stat-avg')).not.toBeInTheDocument();
+    expect(screen.getByTestId('simple-panel-stats')).toHaveStyle({ fontSize: '17px' });
+  });
+
+  it('does not crash on a very small panel', () => {
+    renderPanel({}, [numbers], 40, 20);
+    expect(screen.getByTestId('simple-panel-author')).toHaveTextContent(NAME);
+  });
+});
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = [];
+  url: string;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    MockWebSocket.instances.push(this);
+  }
+  close() {
+    this.closed = true;
+  }
+  open() {
+    act(() => this.onopen?.());
+  }
+  send(data: unknown) {
+    act(() => this.onmessage?.({ data }));
+  }
+  drop() {
+    act(() => {
+      this.onerror?.();
+      this.onclose?.();
+    });
+  }
+}
+
+describe('SimplePanel live WebSocket mode', () => {
+  const realWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = realWebSocket;
+  });
+
+  it('connects to the configured URL and shows the status', () => {
+    renderPanel({ liveMode: true, wsUrl: 'ws://example.test:1234' }, []);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(MockWebSocket.instances[0].url).toBe('ws://example.test:1234');
+    expect(screen.getByTestId('simple-panel-empty')).toHaveTextContent('Connecting');
+    MockWebSocket.instances[0].open();
+    expect(screen.getByTestId('simple-panel-empty')).toHaveTextContent('Waiting for live data');
+  });
+
+  it('draws streamed points, ignores bad messages and keeps the buffer size', () => {
+    renderPanel({ liveMode: true, liveBufferSize: 3 }, []);
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    socket.send(JSON.stringify({ time: 1609459200000, value: 10 }));
+    socket.send('garbage');
+    socket.send(JSON.stringify({ time: 1609459201000, value: 20 }));
+    socket.send(JSON.stringify({ time: 1609459202000, value: 30 }));
+    socket.send(JSON.stringify({ time: 1609459203000, value: 40 }));
+    expect(screen.getAllByTestId(/^chart-bar-/)).toHaveLength(3);
+    expect(screen.getByTestId('stat-last')).toHaveTextContent('Last: 40');
+    expect(screen.getByTestId('stat-min')).toHaveTextContent('Min: 20');
+    expect(screen.getByTestId('live-status')).toHaveTextContent('Live: connected');
+    expect(screen.getByTestId('simple-panel-author')).toHaveTextContent(NAME);
+  });
+
+  it('reconnects after the connection drops', () => {
+    renderPanel({ liveMode: true }, []);
+    MockWebSocket.instances[0].open();
+    MockWebSocket.instances[0].drop();
+    expect(screen.getByTestId('simple-panel-empty')).toHaveTextContent('Reconnecting');
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1].open();
+    expect(screen.getByTestId('simple-panel-empty')).toHaveTextContent('Waiting for live data');
+  });
+
+  it('closes the socket when live mode is turned off', () => {
+    const { unmount } = renderPanel({ liveMode: true }, []);
+    unmount();
+    expect(MockWebSocket.instances[0].closed).toBe(true);
+    act(() => {
+      jest.advanceTimersByTime(20000);
+    });
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it('does not open a socket when live mode is off', () => {
+    renderPanel({ liveMode: false });
+    expect(MockWebSocket.instances).toHaveLength(0);
   });
 });

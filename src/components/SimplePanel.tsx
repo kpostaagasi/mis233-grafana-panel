@@ -3,7 +3,10 @@ import { PanelProps, dateTimeFormat } from '@grafana/data';
 import { css } from '@emotion/css';
 import { useStyles2, useTheme2 } from '@grafana/ui';
 import { SimpleOptions } from '../types';
-import { computeStats, extractSeries, formatValue } from '../utils';
+import { DataPoint, computeStats, extractSeries, formatValue } from '../utils';
+import { analyzeSeries } from '../forecast';
+import { computeLayout } from '../layout';
+import { LiveStatus, toDataPoints, useLiveData } from '../live';
 import { Chart } from './Chart';
 
 interface Props extends PanelProps<SimpleOptions> {}
@@ -17,6 +20,7 @@ const getStyles = () => ({
     overflow: hidden;
   `,
   nameBanner: css`
+    flex-shrink: 0;
     text-align: center;
     font-weight: 600;
     white-space: nowrap;
@@ -26,12 +30,18 @@ const getStyles = () => ({
     justify-content: center;
   `,
   row: css`
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     padding: 0 10px;
     white-space: nowrap;
     overflow: hidden;
+  `,
+  ellipsis: css`
+    overflow: hidden;
+    text-overflow: ellipsis;
   `,
   toggle: css`
     cursor: pointer;
@@ -57,6 +67,14 @@ const getStyles = () => ({
 const formatTimeStamp = (time?: number) =>
   time === undefined || Number.isNaN(time) ? 'no time' : dateTimeFormat(time, { format: 'YYYY-MM-DD HH:mm:ss' });
 
+const STATUS_TEXT: Record<LiveStatus, string> = {
+  off: 'Live off',
+  connecting: 'Connecting…',
+  open: 'Live: connected',
+  reconnecting: 'Reconnecting…',
+  error: 'Connection error',
+};
+
 export const SimplePanel: React.FC<Props> = ({ options, data, width, height }) => {
   const theme = useTheme2();
   const styles = useStyles2(getStyles);
@@ -64,102 +82,175 @@ export const SimplePanel: React.FC<Props> = ({ options, data, width, height }) =
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
+  const live = useLiveData(options.liveMode, options.wsUrl, options.liveBufferSize);
   const series = useMemo(() => extractSeries(data.series, options.seriesIndex), [data.series, options.seriesIndex]);
-  const points = useMemo(() => series?.points ?? [], [series]);
+  const points: DataPoint[] = useMemo(
+    () => (options.liveMode ? toDataPoints(live.points) : (series?.points ?? [])),
+    [options.liveMode, live.points, series]
+  );
+  const seriesName = options.liveMode ? 'Live value' : (series?.name ?? 'Value');
   const stats = useMemo(() => computeStats(points.map((p) => p.value)), [points]);
+  const analysis = useMemo(
+    () =>
+      options.showForecast
+        ? analyzeSeries(
+            points.map((p) => p.value),
+            options.forecastHorizon,
+            options.anomalySensitivity
+          )
+        : null,
+    [points, options.showForecast, options.forecastHorizon, options.anomalySensitivity]
+  );
+  const anomalies = useMemo(
+    () => new Map((analysis?.anomalies ?? []).map((a) => [a.index, a.expected] as [number, number])),
+    [analysis]
+  );
 
-  const fontSize = options.fontSize;
-  const bannerHeight = 34;
-  const subtitleHeight = options.subtitle ? fontSize + 10 : 0;
-  const statsHeight = options.showStats && stats ? fontSize + 14 : 0;
-  const toolbarHeight = points.length > 0 ? 28 : 0;
-  const detailsHeight = points.length > 0 ? fontSize + 12 : 0;
-  const bodyHeight = Math.max(height - bannerHeight - subtitleHeight - statsHeight - toolbarHeight - detailsHeight, 20);
+  const hasData = points.length > 0 && stats !== null;
+  const layout = computeLayout({
+    width,
+    height,
+    fontSize: options.fontSize,
+    hasSubtitle: Boolean(options.subtitle),
+    showStats: options.showStats,
+    showInsight: options.showForecast && options.showInsight && analysis !== null,
+    hasData,
+  });
+  const fontSize = layout.fontSize;
 
   const accent = theme.visualization.getColorByName(options.accentColor);
   const highlight = theme.visualization.getColorByName('orange');
+  const anomalyColor = theme.visualization.getColorByName('red');
   const selected = selectedIndex !== null && selectedIndex < points.length ? points[selectedIndex] : null;
   const toggleSelect = (index: number) => setSelectedIndex((current) => (current === index ? null : index));
+  const statusColor =
+    live.status === 'open'
+      ? theme.visualization.getColorByName('green')
+      : live.status === 'error' || live.status === 'reconnecting'
+        ? anomalyColor
+        : theme.colors.text.secondary;
+
+  let emptyText = 'No data';
+  if (options.liveMode) {
+    emptyText = live.status === 'open' ? 'Waiting for live data…' : `${STATUS_TEXT[live.status]} (${options.wsUrl})`;
+  } else if (data.series.length > 0 && !series) {
+    emptyText = 'No numeric field in the selected series';
+  }
+
+  const liveBadge = options.liveMode && (
+    <span data-testid="live-status" style={{ color: statusColor }} title={live.error ?? STATUS_TEXT[live.status]}>
+      ● {STATUS_TEXT[live.status]}
+    </span>
+  );
 
   return (
     <div
       className={styles.wrapper}
       style={{ width, height, color: theme.colors.text.primary, fontFamily: theme.typography.fontFamily }}
+      data-size={layout.sizeClass}
+      data-testid="simple-panel"
     >
       <div
         className={styles.nameBanner}
-        style={{ height: bannerHeight, fontSize: width < 300 ? 12 : 16 }}
+        style={{ height: layout.bannerHeight, fontSize: layout.bannerFontSize }}
         data-testid="simple-panel-author"
       >
         Developed by Kamil Postaağası, Fall 2026
       </div>
 
-      {options.subtitle && (
+      {layout.subtitleHeight > 0 && (
         <div
           className={styles.row}
-          style={{ height: subtitleHeight, fontSize, color: theme.colors.text.secondary }}
+          style={{ height: layout.subtitleHeight, fontSize, color: theme.colors.text.secondary }}
           data-testid="simple-panel-subtitle"
         >
-          {options.subtitle}
+          <span className={styles.ellipsis}>{options.subtitle}</span>
+          {!hasData && liveBadge}
         </div>
       )}
 
-      {points.length === 0 && (
-        <div className={styles.row} style={{ height: bodyHeight, fontSize, justifyContent: 'center' }}>
-          {data.series.length > 0 && !series ? 'No numeric field in the selected series' : 'No data'}
+      {!hasData && (
+        <div
+          className={styles.row}
+          style={{ height: layout.bodyHeight, fontSize, justifyContent: 'center', whiteSpace: 'normal' }}
+          data-testid="simple-panel-empty"
+        >
+          {emptyText}
         </div>
       )}
 
-      {points.length > 0 && stats && (
+      {hasData && stats && (
         <>
-          {options.showStats && (
-            <div className={styles.row} style={{ height: statsHeight, fontSize }} data-testid="simple-panel-stats">
-              <span data-testid="stat-last">Last: {formatValue(stats.last)}</span>
-              <span data-testid="stat-min">Min: {formatValue(stats.min)}</span>
-              <span data-testid="stat-max">Max: {formatValue(stats.max)}</span>
-              <span data-testid="stat-avg">Avg: {formatValue(stats.avg)}</span>
+          {layout.statsMode !== 'hidden' && (
+            <div
+              className={styles.row}
+              style={{ height: layout.statsHeight, fontSize }}
+              data-testid="simple-panel-stats"
+            >
+              {layout.statsMode === 'full' ? (
+                <>
+                  <span data-testid="stat-last">Last: {formatValue(stats.last)}</span>
+                  <span data-testid="stat-min">Min: {formatValue(stats.min)}</span>
+                  <span data-testid="stat-max">Max: {formatValue(stats.max)}</span>
+                  <span data-testid="stat-avg">Avg: {formatValue(stats.avg)}</span>
+                </>
+              ) : (
+                <>
+                  <span data-testid="stat-last">{formatValue(stats.last)}</span>
+                  <span data-testid="stat-range">
+                    {formatValue(stats.min)} to {formatValue(stats.max)}
+                  </span>
+                </>
+              )}
             </div>
           )}
 
-          <div className={styles.row} style={{ height: toolbarHeight, fontSize }}>
-            <span>
-              <button
-                type="button"
-                className={styles.toggle}
-                style={{ fontWeight: view === 'chart' ? 700 : 400, fontSize }}
-                aria-pressed={view === 'chart'}
-                onClick={() => setView('chart')}
-              >
-                Chart
-              </button>
-              <button
-                type="button"
-                className={styles.toggle}
-                style={{ fontWeight: view === 'table' ? 700 : 400, fontSize }}
-                aria-pressed={view === 'table'}
-                onClick={() => setView('table')}
-              >
-                Table
-              </button>
-            </span>
-            {options.showSeriesCount && (
-              <span data-testid="simple-panel-series-counter">Number of series: {data.series.length}</span>
-            )}
-          </div>
+          {layout.toolbarHeight > 0 && (
+            <div className={styles.row} style={{ height: layout.toolbarHeight, fontSize }}>
+              <span>
+                <button
+                  type="button"
+                  className={styles.toggle}
+                  style={{ fontWeight: view === 'chart' ? 700 : 400, fontSize }}
+                  aria-pressed={view === 'chart'}
+                  onClick={() => setView('chart')}
+                >
+                  Chart
+                </button>
+                <button
+                  type="button"
+                  className={styles.toggle}
+                  style={{ fontWeight: view === 'table' ? 700 : 400, fontSize }}
+                  aria-pressed={view === 'table'}
+                  onClick={() => setView('table')}
+                >
+                  Table
+                </button>
+              </span>
+              {liveBadge}
+              {options.showSeriesCount && (
+                <span data-testid="simple-panel-series-counter">Number of series: {data.series.length}</span>
+              )}
+            </div>
+          )}
 
-          {view === 'chart' ? (
+          {view === 'chart' || layout.toolbarHeight === 0 ? (
             <Chart
               points={points}
               chartType={options.chartType}
               color={accent}
               highlightColor={highlight}
+              anomalyColor={anomalyColor}
               textColor={theme.colors.text.secondary}
               gridColor={theme.colors.border.weak}
               width={width}
-              height={bodyHeight}
+              height={layout.bodyHeight}
               fontSize={fontSize}
               shapeSize={options.shapeSize}
               showGrid={options.showGrid}
+              showAxisLabels={layout.showAxisLabels}
+              forecast={analysis?.forecast ?? []}
+              anomalies={anomalies}
               selectedIndex={selectedIndex}
               hoveredIndex={hoveredIndex}
               formatTime={formatTimeStamp}
@@ -167,13 +258,13 @@ export const SimplePanel: React.FC<Props> = ({ options, data, width, height }) =
               onSelect={toggleSelect}
             />
           ) : (
-            <div style={{ height: bodyHeight, overflow: 'auto', fontSize }} data-testid="simple-panel-table">
+            <div style={{ height: layout.bodyHeight, overflow: 'auto', fontSize }} data-testid="simple-panel-table">
               <table className={styles.table}>
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Time</th>
-                    <th>{series?.name ?? 'Value'}</th>
+                    <th>{seriesName}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -183,6 +274,7 @@ export const SimplePanel: React.FC<Props> = ({ options, data, width, height }) =
                       data-testid={`table-row-${p.index}`}
                       style={{
                         cursor: 'pointer',
+                        color: anomalies.has(p.index) ? anomalyColor : undefined,
                         background: p.index === selectedIndex ? theme.colors.action.selected : 'transparent',
                       }}
                       onClick={() => toggleSelect(p.index)}
@@ -197,11 +289,34 @@ export const SimplePanel: React.FC<Props> = ({ options, data, width, height }) =
             </div>
           )}
 
-          <div className={styles.row} style={{ height: detailsHeight, fontSize }} data-testid="selected-details">
-            {selected
-              ? `Selected #${selected.index + 1}: ${formatValue(selected.value)} at ${formatTimeStamp(selected.time)}`
-              : 'Click a bar or point to see its details'}
-          </div>
+          {layout.insightHeight > 0 && analysis && (
+            <div
+              className={styles.row}
+              style={{ height: layout.insightHeight, fontSize, color: theme.colors.text.secondary }}
+              data-testid="simple-panel-insight"
+              title={analysis.insight}
+            >
+              <span className={styles.ellipsis}>{analysis.insight}</span>
+            </div>
+          )}
+
+          {layout.detailsHeight > 0 && (
+            <div
+              className={styles.row}
+              style={{ height: layout.detailsHeight, fontSize }}
+              data-testid="selected-details"
+            >
+              <span className={styles.ellipsis}>
+                {selected
+                  ? `Selected #${selected.index + 1}: ${formatValue(selected.value)} at ${formatTimeStamp(selected.time)}${
+                      anomalies.has(selected.index)
+                        ? ` (anomaly, expected ${formatValue(anomalies.get(selected.index) ?? 0)})`
+                        : ''
+                    }`
+                  : 'Click a bar or point to see its details'}
+              </span>
+            </div>
+          )}
         </>
       )}
     </div>

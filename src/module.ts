@@ -72,5 +72,61 @@ export const plugin = new PanelPlugin<SimpleOptions>(SimplePanel).setPanelOption
       name: 'Show series counter',
       defaultValue: defaultOptions.showSeriesCount,
       category: ['Chart'],
+    })
+    .addBooleanSwitch({
+      path: 'showForecast',
+      name: 'Forecast and anomaly detection',
+      description: 'Fit a trend model in the browser, draw a forecast band and mark unusual points',
+      defaultValue: defaultOptions.showForecast,
+      category: ['Forecast'],
+    })
+    .addSliderInput({
+      path: 'forecastHorizon',
+      name: 'Forecast horizon',
+      description: 'How many future points to forecast',
+      defaultValue: defaultOptions.forecastHorizon,
+      settings: { min: 1, max: 30, step: 1 },
+      showIf: (config) => config.showForecast,
+      category: ['Forecast'],
+    })
+    .addSliderInput({
+      path: 'anomalySensitivity',
+      name: 'Anomaly threshold',
+      description:
+        'A point is an anomaly when its error is larger than this many standard deviations (lower = more sensitive)',
+      defaultValue: defaultOptions.anomalySensitivity,
+      settings: { min: 1.5, max: 5, step: 0.5 },
+      showIf: (config) => config.showForecast,
+      category: ['Forecast'],
+    })
+    .addBooleanSwitch({
+      path: 'showInsight',
+      name: 'Show insight text',
+      description: 'One-line summary of the trend, anomalies and forecast',
+      defaultValue: defaultOptions.showInsight,
+      showIf: (config) => config.showForecast,
+      category: ['Forecast'],
+    })
+    .addBooleanSwitch({
+      path: 'liveMode',
+      name: 'Live WebSocket mode',
+      description: 'Ignore the query and draw values streamed from a WebSocket server',
+      defaultValue: defaultOptions.liveMode,
+      category: ['Live data'],
+    })
+    .addTextInput({
+      path: 'wsUrl',
+      name: 'WebSocket URL',
+      defaultValue: defaultOptions.wsUrl,
+      showIf: (config) => config.liveMode,
+      category: ['Live data'],
+    })
+    .addSliderInput({
+      path: 'liveBufferSize',
+      name: 'Points to keep',
+      defaultValue: defaultOptions.liveBufferSize,
+      settings: { min: 10, max: 300, step: 10 },
+      showIf: (config) => config.liveMode,
+      category: ['Live data'],
     });
 });
